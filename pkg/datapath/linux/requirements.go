@@ -180,13 +180,14 @@ func checkBPFGeneveRequirements(log *slog.Logger, tunnelConfig tunnel.Config, en
 		return errors.New("--enable-bpf-geneve with a pod IP family different from the underlay requires Linux >= 6.3 (bpf_skb_adjust_room DECAP_L3)")
 	}
 
-	if tunnelConfig.IsL3InnerProtocol() {
-		if err := haveDecapL4UDP(); err != nil {
-			if !errors.Is(err, probes.ErrNotSupported) {
-				return errors.New("Unable to determine if BPF_F_ADJ_ROOM_DECAP_L4_UDP is supported")
-			}
-			log.Info("BPF_F_ADJ_ROOM_DECAP_L4_UDP is not supported; it will not be used")
+	if err := haveDecapL4UDP(); err != nil {
+		if !errors.Is(err, probes.ErrNotSupported) {
+			return errors.New("Unable to determine if BPF_F_ADJ_ROOM_DECAP_L4_UDP is supported")
 		}
+		if tunnelConfig.IsL3InnerProtocol() {
+			return errors.New("--geneve-inner-protocol=ip requires bpf_skb_adjust_room() support for BPF_F_ADJ_ROOM_DECAP_L4_UDP (Linux >= 7.x / bpf-next commit ec20dee2f2c4)")
+		}
+		log.Info("BPF_F_ADJ_ROOM_DECAP_L4_UDP is not supported; GRO aggregates in eth mode will fall back to the kernel Geneve device")
 	}
 
 	return nil

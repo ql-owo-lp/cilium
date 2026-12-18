@@ -518,26 +518,39 @@ geneve_ingress_hdr_ok(struct __ctx_buff *ctx, __u32 off)
 	return geneve_inner_proto_ok(inner_proto);
 }
 
+/* Native decapsulation of GSO/GRO aggregates requires clearing the outer UDP
+ * tunnel GSO state (SKB_GSO_UDP_TUNNEL and skb->encapsulation) via
+ * bpf_skb_adjust_room()'s BPF_F_ADJ_ROOM_DECAP_L4_UDP flag (bpf-next commits
+ * 3a39c214fd2c / ec20dee2f2c4). The agent explicitly defines HAVE_DECAP_L4_UDP
+ * to 1 or 0 via node_config.h based on the startup kernel probe. When not
+ * defined by the agent (e.g. standalone compilation / BPF unit tests), default
+ * to 1 in ip mode and 0 in eth mode so eth-mode tests run on older kernels.
+ */
+#ifndef HAVE_DECAP_L4_UDP
+# if GENEVE_INNER_PROTOCOL == GENEVE_INNER_PROTO_IP
+#  define HAVE_DECAP_L4_UDP	1
+# else
+#  define HAVE_DECAP_L4_UDP	0
+# endif
+#endif
+
 /* Is this a Geneve packet addressed to this node that the native datapath
  * should decapsulate? Only the common case is taken: no IP options or
  * extension headers, not a fragment, received on a device with an Ethernet
- * header and, in Ethernet mode, not a GSO packet. The destination check
- * mirrors how remote nodes address us: the direct routing address first,
- * then any other local host address known to the ipcache.
+ * header and, when BPF_F_ADJ_ROOM_DECAP_L4_UDP is unavailable (eth mode on
+ * kernels without it), not a GSO packet. The destination check mirrors how
+ * remote nodes address us: the direct routing address first, then any other
+ * local host address known to the ipcache.
  *
  * GSO packets are GRO aggregates built by the kernel's UDP tunnel GRO. Their
  * skb->encapsulation and SKB_GSO_UDP_TUNNEL state is reset by the kernel
  * tunnel device on decapsulation (v6.18 iptunnel_pull_offloads(),
  * include/net/ip_tunnels.h L631-645); left stale, it would break
  * segmentation of the inner packet when it is forwarded. Only
- * bpf_skb_adjust_room() with BPF_F_ADJ_ROOM_DECAP_L4_UDP, added in bpf-next
- * by 3a39c214fd2c and ec20dee2f2c4
- * (https://lore.kernel.org/bpf/20260812083115.73100-1-nhudson@akamai.com/),
- * resets it as well. In Ethernet mode they are therefore left to the kernel
- * device; using that flag where available would lift this restriction. In
- * ip mode the kernel device would drop them (v6.18 drivers/net/geneve.c
- * L394-397), so they are decapsulated natively, with that flag (see
- * geneve_strip()).
+ * bpf_skb_adjust_room() with BPF_F_ADJ_ROOM_DECAP_L4_UDP resets it in BPF.
+ * When available (HAVE_DECAP_L4_UDP == 1), both eth and ip modes decapsulate
+ * GRO aggregates natively; when unavailable, eth mode leaves GSO packets to
+ * cilium_geneve while ip mode refuses startup in the agent requirements check.
  *
  * L2-less devices are left to the kernel device as well: the decapsulated
  * packet continues in bpf_overlay, which expects an Ethernet header.
@@ -557,7 +570,7 @@ geneve_is_native_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4)
 		return false;
 	if (ip4->protocol != IPPROTO_UDP || ipv4_hdrlen(ip4) != sizeof(*ip4) ||
 	    (ip4->frag_off & ~bpf_htons(IP_DF)) ||
-	    (geneve_inner_is_eth() && ctx_gso_size(ctx)))
+	    (!HAVE_DECAP_L4_UDP && ctx_gso_size(ctx)))
 		return false;
 	if (!geneve_ingress_hdr_ok(ctx, ETH_HLEN + sizeof(*ip4)))
 		return false;
@@ -580,7 +593,7 @@ geneve_is_native_ingress6(struct __ctx_buff *ctx, const struct ipv6hdr *ip6)
 		return false;
 	/* Extension headers are never emitted by Cilium's encapsulation. */
 	if (ip6->nexthdr != IPPROTO_UDP ||
-	    (geneve_inner_is_eth() && ctx_gso_size(ctx)))
+	    (!HAVE_DECAP_L4_UDP && ctx_gso_size(ctx)))
 		return false;
 	if (!geneve_ingress_hdr_ok(ctx, ETH_HLEN + sizeof(*ip6)))
 		return false;
@@ -741,26 +754,14 @@ geneve_strip(struct __ctx_buff *ctx, __u32 strip_len, __u8 outer_family,
 	else if (outer_family == AF_INET6 && inner_proto == bpf_htons(ETH_P_IP))
 		flags |= BPF_F_ADJ_ROOM_DECAP_L3_IPV4;
 
-	/* ip mode decapsulates GSO packets as well (see
-	 * geneve_is_native_ingress4()), whose UDP tunnel GSO state must be
-	 * reset as the kernel tunnel device does: BPF_F_ADJ_ROOM_DECAP_L4_UDP
-	 * clears it, and skb->encapsulation unless other tunnel GSO types
-	 * remain. It combines with the DECAP_L3 flags and requires removing
-	 * at least the outer IP and UDP headers, which always holds here.
-	 * Kernels without it reject the flag; the agent defines
-	 * HAVE_DECAP_L4_UDP to 0 when the kernel probe fails.
-	 *
-	 * On non-GSO packets it clears skb->encapsulation too, which drivers
-	 * may set on receive (v6.18 drivers/net/ethernet/mellanox/mlx5/core/
-	 * en_rx.c L1552-1554). Ethernet mode leaves it set: forwarded back
-	 * into the tunnel, such a packet cannot be encapsulated natively
-	 * (net/core/filter.c L3523-3524) and takes the tunnel device instead
-	 * (see geneve_handle_encap4()).
+	/* Clear UDP tunnel GSO state (and stale skb->encapsulation on RX,
+	 * e.g. set by mlx5 en_rx) when supported so inner GSO aggregates
+	 * re-segment correctly and decapsulated packets can be re-encapped
+	 * natively. Kernels without it reject the flag, in which case the
+	 * agent defines HAVE_DECAP_L4_UDP to 0 and eth mode leaves GSO
+	 * aggregates to cilium_geneve.
 	 */
-#ifndef HAVE_DECAP_L4_UDP
-# define HAVE_DECAP_L4_UDP 1
-#endif
-	if (!geneve_inner_is_eth() && HAVE_DECAP_L4_UDP)
+	if (HAVE_DECAP_L4_UDP)
 		flags |= BPF_F_ADJ_ROOM_DECAP_L4_UDP;
 
 	if (ctx_adjust_hroom(ctx, -(__s32)strip_len, BPF_ADJ_ROOM_MAC, flags) < 0)

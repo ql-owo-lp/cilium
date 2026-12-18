@@ -82,7 +82,7 @@ ASSIGN_CONFIG(union v4addr, ipv4_direct_routing, { .be32 = TUNNEL_SRC_V4 })
 
 static __be16 first_ip_id;
 
-/* U1/D31: through the pipeline, DF set and an ID from get_prandom_u32(). */
+/* U1/D31: through the pipeline, DF set and ID=0 per RFC 6864 sec 4. */
 PKTGEN("tc", "geneve_pipeline_v4_ip_mode")
 int geneve_pipeline_v4_ip_mode_pktgen(struct __ctx_buff *ctx)
 {
@@ -170,9 +170,9 @@ int geneve_pipeline_v4_ip_mode_check(const struct __ctx_buff *ctx)
 	assert(eth->h_proto == bpf_htons(ETH_P_IP));
 	assert(ip4->saddr == TUNNEL_SRC_V4);
 	assert(ip4->daddr == TUNNEL_DST_V4);
-	/* U1: DF set in ip mode. D31: the ID comes from get_prandom_u32(). */
+	/* U1: DF set in ip mode; RFC 6864 sec 4: atomic DF=1 sets IPv4 ID=0. */
 	assert(ip4->frag_off == bpf_htons(IP_DF));
-	assert(ip4->id == bpf_htons((__u16)mock_prandom));
+	assert(ip4->id == 0);
 	assert(geneve_ipv4_csum(ip4) == 0);
 	assert(udp->dest == bpf_htons(6081));
 	assert(udp->len == bpf_htons(sizeof(*udp) + sizeof(*geneve) + INNER_L3_LEN));
@@ -188,9 +188,7 @@ int geneve_pipeline_v4_ip_mode_check(const struct __ctx_buff *ctx)
 	test_finish();
 }
 
-/* D31: the next packet of the flow gets another ID (runs after
- * geneve_pipeline_v4_ip_mode, which records the first one).
- */
+/* Atomic ip-mode packets omit PRNG IDs on consecutive packets too. */
 PKTGEN("tc", "geneve_pipeline_v4_ip_mode_second_packet")
 int geneve_pipeline_v4_ip_mode_second_packet_pktgen(struct __ctx_buff *ctx)
 {
@@ -225,9 +223,8 @@ int geneve_pipeline_v4_ip_mode_second_packet_check(const struct __ctx_buff *ctx)
 	assert(*status_code == CTX_ACT_REDIRECT);
 	assert(redirect_neigh_calls == 1);
 	assert(ip4->frag_off == bpf_htons(IP_DF));
-	assert(ip4->id == bpf_htons((__u16)mock_prandom));
-	assert(first_ip_id != 0);
-	assert(ip4->id != first_ip_id);
+	assert(ip4->id == 0);
+	assert(first_ip_id == 0);
 	assert(geneve_ipv4_csum(ip4) == 0);
 
 	test_finish();

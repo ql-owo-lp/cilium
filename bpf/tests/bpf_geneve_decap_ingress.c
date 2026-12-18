@@ -250,8 +250,9 @@ int bpf_geneve_netdev_decap_v4_check(const struct __ctx_buff *ctx)
 	assert(observed_saddr4 == TUNNEL_SRC_V4);
 	assert(observed_daddr4 == TUNNEL_DST_V4);
 
-	/* B7: same family, skb->protocol is already right. U3c: Ethernet
-	 * mode never asks the kernel to reset the UDP tunnel GSO state.
+	/* B7: same family, skb->protocol is already right. U3c: when
+	 * HAVE_DECAP_L4_UDP == 0, Ethernet mode leaves the UDP tunnel GSO state
+	 * alone.
 	 */
 	assert(decap_adjust_protocol == bpf_htons(ETH_P_IP));
 	assert(!(decap_adjust_flags & DECAP_L3_FLAGS));
@@ -636,7 +637,9 @@ int bpf_geneve_netdev_bypass_inner_arp_check(const struct __ctx_buff *ctx)
 	test_finish();
 }
 
-/* 7. U3e: GSO-marked skb (gso_size != 0) is skipped by cil_from_netdev in eth mode */
+/* 7. U3e: GSO-marked skb (gso_size != 0) is skipped by cil_from_netdev in eth
+ * mode when HAVE_DECAP_L4_UDP == 0.
+ */
 PKTGEN("tc", "geneve_netdev_bypass_gso_eth_mode")
 int bpf_geneve_netdev_bypass_gso_eth_mode_pktgen(struct __ctx_buff *ctx)
 {

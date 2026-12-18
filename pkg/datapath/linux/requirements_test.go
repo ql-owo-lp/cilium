@@ -114,6 +114,13 @@ func TestCheckBPFGeneveRequirements(t *testing.T) {
 			encapL2Eth: supported, decapL3: supported, decapL4UDP: unsupported,
 		},
 		{
+			name:       "bpf geneve, eth inner protocol, DECAP_L4_UDP probe error",
+			cfg:        tunnel.NewTestBPFGeneveConfig(tunnel.IPv4, tunnel.GeneveInnerProtoETH),
+			enableIPv4: true, enableIPv6: false,
+			encapL2Eth: supported, decapL3: supported, decapL4UDP: probeFailed,
+			wantErr: "BPF_F_ADJ_ROOM_DECAP_L4_UDP",
+		},
+		{
 			name:       "bpf geneve, ip inner protocol, kernel supports all flags",
 			cfg:        tunnel.NewTestBPFGeneveConfig(tunnel.IPv4, tunnel.GeneveInnerProtoIP),
 			enableIPv4: true, enableIPv6: true,
@@ -124,12 +131,14 @@ func TestCheckBPFGeneveRequirements(t *testing.T) {
 			cfg:        tunnel.NewTestBPFGeneveConfig(tunnel.IPv4, tunnel.GeneveInnerProtoIP),
 			enableIPv4: true, enableIPv6: false,
 			encapL2Eth: supported, decapL3: supported, decapL4UDP: unsupported,
+			wantErr: "BPF_F_ADJ_ROOM_DECAP_L4_UDP",
 		},
 		{
 			name:       "bpf geneve, ip inner protocol, ipv6 underlay, no DECAP_L4_UDP",
 			cfg:        tunnel.NewTestBPFGeneveConfig(tunnel.IPv6, tunnel.GeneveInnerProtoIP),
 			enableIPv4: true, enableIPv6: true,
 			encapL2Eth: supported, decapL3: supported, decapL4UDP: unsupported,
+			wantErr: "BPF_F_ADJ_ROOM_DECAP_L4_UDP",
 		},
 		{
 			name:       "bpf geneve, ip inner protocol, DECAP_L4_UDP probe error",
@@ -176,7 +185,13 @@ func TestPrivilegedCheckRequirementsBPFGeneve(t *testing.T) {
 	})
 
 	t.Run("inner protocol ip", func(t *testing.T) {
-		require.NoError(t, CheckRequirements(logger,
-			tunnel.NewTestBPFGeneveConfig(tunnel.IPv4, tunnel.GeneveInnerProtoIP)))
+		err := CheckRequirements(logger,
+			tunnel.NewTestBPFGeneveConfig(tunnel.IPv4, tunnel.GeneveInnerProtoIP))
+		if probes.HaveSKBAdjustRoomDecapL4UDP() == nil {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "BPF_F_ADJ_ROOM_DECAP_L4_UDP")
+		}
 	})
 }

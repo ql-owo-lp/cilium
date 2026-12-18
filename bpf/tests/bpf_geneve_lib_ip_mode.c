@@ -261,10 +261,12 @@ int geneve_encap4_ip_mode_check(struct __ctx_buff *ctx)
 		assert(ip4->frag_off == bpf_htons(IP_DF));
 	});
 
-	TEST("outer_ipv4_fresh_id", {
-		/* D31: a random ID in ip mode as well. */
-		assert(prandom_calls == 1);
-		assert(ip4->id == bpf_htons((__u16)prandom_last));
+	TEST("outer_ipv4_zero_id", {
+		/* RFC 6864 sec 4: DF=1 atomic datagrams set IPv4 ID to 0 without
+		 * calling get_prandom_u32().
+		 */
+		assert(prandom_calls == 0);
+		assert(ip4->id == 0);
 	});
 
 	TEST("outer_ipv4_tos_is_ecn_only", {

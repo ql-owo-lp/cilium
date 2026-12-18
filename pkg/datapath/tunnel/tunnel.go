@@ -341,8 +341,12 @@ func (cfg Config) datapathConfigProvider() (dpcfgdef.NodeOut, dpcfgdef.NodeFnOut
 			m := dpcfgdef.Map{
 				"ENCAP_IFINDEX": fmt.Sprintf("%d", tunnelDev.Attrs().Index),
 			}
-			if cfg.IsL3InnerProtocol() && probes.HaveSKBAdjustRoomDecapL4UDP() != nil {
-				m["HAVE_DECAP_L4_UDP"] = "0"
+			if cfg.EnableBPFGeneve() {
+				if probes.HaveSKBAdjustRoomDecapL4UDP() == nil {
+					m["HAVE_DECAP_L4_UDP"] = "1"
+				} else {
+					m["HAVE_DECAP_L4_UDP"] = "0"
+				}
 			}
 			return m, nil
 		}

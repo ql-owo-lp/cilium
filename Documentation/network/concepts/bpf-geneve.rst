@@ -42,6 +42,8 @@ are the same as on the kernel path, except where noted:
   as ECT(0) (RFC 6040).
 * IPv4 "Don't Fragment" flag: clear in ``eth`` mode, but set in ``ip`` mode (see
   :ref:`bpf_geneve_mtu`).
+* Outer IPv4 ID: random per packet in ``eth`` mode (``DF=0``), or ``0`` per
+  RFC 6864 section 4 in ``ip`` mode (``DF=1``).
 * UDP source port: computed from the flow hash of the packet with the formula of
   the kernel's ``udp_flow_src_port()`` within ``tunnel-source-port-range``, so a
   flow normally keeps its source port, and thus its path through the network,
@@ -78,8 +80,10 @@ packet (RFC 6040) and continues with the eBPF processing of packets received on
 The following packets continue on the kernel path instead and are decapsulated
 by ``cilium_geneve`` as before:
 
-* In ``eth`` mode, packets that GRO merged on reception, which includes most
-  received bulk TCP traffic.
+* In ``eth`` mode on kernels without ``BPF_F_ADJ_ROOM_DECAP_L4_UDP``, packets
+  that GRO merged on reception, which includes most received bulk TCP traffic
+  (when ``BPF_F_ADJ_ROOM_DECAP_L4_UDP`` is supported, ``eth`` mode also
+  decapsulates GRO aggregates natively).
 * Fragments, and packets with IPv4 options or IPv6 extension headers.
 * Geneve OAM packets, and packets whose inner protocol is not an IP family
   enabled in Cilium, such as ARP.
@@ -95,11 +99,10 @@ Requirements
   ``tunnelProtocol: geneve``).
 * Linux 5.13 or newer, and Linux 6.3 or newer in dual-stack clusters, where pod
   traffic of both IP families is carried over an underlay of one family.
-* For ``ip`` mode: ``ip`` mode on all nodes, and a path MTU of at least the
-  device MTU between them (see :ref:`bpf_geneve_rollout` and
-  :ref:`bpf_geneve_mtu`). On kernels with ``bpf_skb_adjust_room()`` support for
-  ``BPF_F_ADJ_ROOM_DECAP_L4_UDP`` (bpf-next commit ``ec20dee2f2c4``), the agent
-  also clears the outer UDP tunnel GSO state on GRO aggregates.
+* ``BPF_F_ADJ_ROOM_DECAP_L4_UDP`` (Linux 7.x / bpf-next commit
+  ``ec20dee2f2c4``): required for ``ip`` mode (the agent refuses startup without
+  it) and used opportunistically in ``eth`` mode so GRO aggregates are
+  decapsulated natively instead of falling back to ``cilium_geneve``.
 
 The agent checks the kernel requirements at startup and refuses to start if
 they are not met. Enable the native datapath only once all nodes run a Cilium
@@ -206,10 +209,9 @@ instead of ``cilium_geneve``.
 Limitations
 ===========
 
-* ``ip`` mode requires the same mode on all nodes and a path MTU of at least
-  the device MTU; clearing ``SKB_GSO_UDP_TUNNEL`` on GRO aggregates that are
-  later re-segmented uses ``BPF_F_ADJ_ROOM_DECAP_L4_UDP`` when supported by the
-  kernel.
+* ``ip`` mode requires the same mode on all nodes, a path MTU of at least the
+  device MTU, and ``BPF_F_ADJ_ROOM_DECAP_L4_UDP`` kernel support so GRO
+  aggregates clear ``SKB_GSO_UDP_TUNNEL`` cleanly before re-segmentation.
 * There is no XDP acceleration for Geneve: XDP passes Geneve packets on to TC.
 * Multicast packets to remote nodes are always sent through ``cilium_geneve``.
 * WireGuard and IPsec encryption of tunnel traffic is expected to work, as it

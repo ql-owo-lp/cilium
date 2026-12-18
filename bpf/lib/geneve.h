@@ -598,20 +598,22 @@ geneve_encap4(struct __ctx_buff *ctx, __be32 saddr, __be32 daddr, __u32 vni,
 	 * error, sparing the path and the receiver the fragments.
 	 */
 	ip4.frag_off = geneve_inner_is_eth() ? 0 : bpf_htons(IP_DF);
-	/* A fresh ID for every packet, as iptunnel_xmit() selects on the
-	 * kernel path (v6.18 net/ipv4/ip_tunnel_core.c L82). Without DF the
+	/* A fresh ID for fragmentable datagrams (eth mode, DF=0), as
+	 * iptunnel_xmit() selects via ip_select_ident_segs(). Without DF the
 	 * packet may be fragmented on the path, and RFC 6864 section 4.1
 	 * forbids reusing its ID within the datagram lifetime: receivers
 	 * reassemble by addresses, protocol and ID, so the fragments of
-	 * packets sharing an ID would get mixed up. The kernel draws IDs from
-	 * counters selected by a keyed hash of the addresses and protocol
-	 * (net/ipv4/route.c L492-507), which BPF cannot access; a random ID
-	 * serves the same purpose. GSO segmentation
-	 * derives the IDs of the following segments from it, as on the kernel
-	 * path (net/ipv4/af_inet.c L1424-1439). With DF (ip mode) the packet
-	 * is atomic and any ID is valid; it is random there as well.
+	 * packets sharing an ID would get mixed up. A sequential per-CPU
+	 * counter without per-jiffy random jitter would expose idle IP ID
+	 * deltas (CVE-2019-10638), so eth mode draws from per-CPU
+	 * get_prandom_u32(); GSO segmentation derives following segment IDs
+	 * from it (net/ipv4/af_inet.c L1424-1439).
+	 *
+	 * With DF set (ip mode, atomic datagrams), RFC 6864 section 4 permits
+	 * ID=0 (matching Linux ip_select_ident_segs()), avoiding an unnecessary
+	 * PRNG call and eliminating IP ID side channels.
 	 */
-	ip4.id = bpf_htons((__u16)get_prandom_u32());
+	ip4.id = geneve_inner_is_eth() ? bpf_htons((__u16)get_prandom_u32()) : 0;
 	ip4.ttl = IPDEFTTL;
 	ip4.protocol = IPPROTO_UDP;
 	ip4.saddr = saddr;
